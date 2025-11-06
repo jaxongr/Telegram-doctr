@@ -1,0 +1,113 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: telegram_reader_db
+    environment:
+      POSTGRES_USER: telegram_user
+      POSTGRES_PASSWORD: secure_password_here
+      POSTGRES_DB: telegram_reader
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/schema.sql:/docker-entrypoint-initdb.d/01-schema.sql
+    ports:
+      - "5432:5432"
+    networks:
+      - telegram_network
+
+  redis:
+    image: redis:7-alpine
+    container_name: telegram_reader_redis
+    command: redis-server --appendonly yes
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - telegram_network
+
+  backend:
+    build:
+      context: .
+      dockerfile: docker/backend.Dockerfile
+    container_name: telegram_reader_backend
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://telegram_user:secure_password_here@postgres:5432/telegram_reader
+      REDIS_URL: redis://redis:6379
+      PORT: 3001
+      JWT_SECRET: ${JWT_SECRET}
+      BOT_TOKEN: ${BOT_TOKEN}
+      TELEGRAM_API_ID: ${TELEGRAM_API_ID}
+      TELEGRAM_API_HASH: ${TELEGRAM_API_HASH}
+      ADMIN_TELEGRAM_ID: ${ADMIN_TELEGRAM_ID}
+    volumes:
+      - ./backend:/app
+      - /app/node_modules
+      - logs:/app/logs
+    depends_on:
+      - postgres
+      - redis
+    ports:
+      - "3001:3001"
+    networks:
+      - telegram_network
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: .
+      dockerfile: docker/frontend.Dockerfile
+    container_name: telegram_reader_frontend
+    environment:
+      NEXT_PUBLIC_API_URL: http://localhost:3001
+      NEXT_PUBLIC_BOT_USERNAME: ${BOT_USERNAME}
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+      - /app/.next
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+    networks:
+      - telegram_network
+    restart: unless-stopped
+
+  nginx:
+    image: nginx:alpine
+    container_name: telegram_reader_nginx
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf
+      - ./docker/nginx/conf.d:/etc/nginx/conf.d
+      - certbot_certs:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    ports:
+      - "80:80"
+      - "443:443"
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - telegram_network
+    restart: unless-stopped
+
+  certbot:
+    image: certbot/certbot
+    container_name: telegram_reader_certbot
+    volumes:
+      - certbot_certs:/etc/letsencrypt
+      - certbot_www:/var/www/certbot
+    entrypoint: "/bin/sh -c 'trap exit TERM; while :; do certbot renew; sleep 12h & wait $${!}; done;'"
+
+volumes:
+  postgres_data:
+  redis_data:
+  logs:
+  certbot_certs:
+  certbot_www:
+
+networks:
+  telegram_network:
+    driver: bridge
