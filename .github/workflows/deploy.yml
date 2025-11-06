@@ -1,0 +1,80 @@
+name: Deploy to Server
+
+on:
+  push:
+    branches: [ master, main ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v2
+
+    - name: Deploy to server
+      uses: appleboy/ssh-action@master
+      with:
+        host: 5.189.141.151
+        username: root
+        password: ${{ secrets.SERVER_PASSWORD }}
+        script: |
+          echo "🚀 Deployment started..."
+
+          # Install Node.js if not exists
+          if ! command -v node &> /dev/null; then
+            curl -fsSL https://deb.nodesource.com/setup_18.x | bash -
+            apt-get install -y nodejs
+          fi
+
+          # Install PM2
+          npm install -g pm2
+
+          # Install PostgreSQL and Redis
+          apt-get update
+          apt-get install -y postgresql postgresql-contrib redis-server git
+
+          # Start services
+          systemctl start postgresql redis-server
+          systemctl enable postgresql redis-server
+
+          # Setup database
+          sudo -u postgres psql << EOF
+          DROP DATABASE IF EXISTS telegram_reader;
+          DROP USER IF EXISTS telegram_user;
+          CREATE USER telegram_user WITH PASSWORD 'TgBot2024!';
+          CREATE DATABASE telegram_reader OWNER telegram_user;
+          EOF
+
+          # Clone/Update repository
+          cd /var/www
+          rm -rf telegram-bot
+          git clone https://github.com/jaxongr/Telegram-doctr.git telegram-bot
+          cd telegram-bot
+
+          # Install dependencies
+          npm install --production
+          cd frontend && npm install && npm run build && cd ..
+
+          # Create .env file
+          cat > .env << ENV
+          DATABASE_URL=postgresql://telegram_user:TgBot2024!@localhost:5432/telegram_reader
+          REDIS_URL=redis://localhost:6379
+          BOT_TOKEN=8518608045:AAG1cS__4pCJg9Modjm78U53iWJaWmYDTcY
+          TELEGRAM_API_ID=37640919
+          TELEGRAM_API_HASH=8bab0de95e9830858e6040621dd1b4a7
+          PORT=8001
+          NODE_ENV=production
+          JWT_SECRET=secret_key_2024
+          NEXT_PUBLIC_API_URL=http://5.189.141.151:8001
+          ENV
+
+          # Start with PM2
+          pm2 delete all
+          pm2 start backend/index.js --name backend
+          pm2 start npm --name frontend --cwd frontend -- start
+          pm2 save
+          pm2 startup
+
+          echo "✅ Deployment completed!"
+          echo "Dashboard: http://5.189.141.151:8000"
